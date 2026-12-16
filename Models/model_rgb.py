@@ -266,7 +266,9 @@ class Net(nn.Module):
         return out
 
     def load_pre(self, pre_model):
-        self.rgb_swin.load_state_dict(torch.load(pre_model)['model'],strict=False)
+        ckpt = torch.load(pre_model, map_location='cpu', weights_only=False)
+        state = ckpt['model'] if isinstance(ckpt, dict) and 'model' in ckpt else ckpt
+        self.rgb_swin.load_state_dict(state, strict=False)
         print(f"RGB SwinTransformer loading pre_model ${pre_model}")
 
 class GMSA_ini(nn.Module):
