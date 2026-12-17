@@ -389,7 +389,7 @@ def modality_drop(x_rgb, x_depth, mode):
     p = torch.unsqueeze(p, 2)
     p = torch.unsqueeze(p, 3)
     p = torch.unsqueeze(p, 4)
-    p = p.float().cuda()
+    p = p.float().to(x_rgb.device)
     x_rgb = x_rgb * p[:, 0]
     x_depth = x_depth * p[:, 1]
     return x_rgb, x_depth, p[:, 0], p[:, 1]
@@ -552,14 +552,28 @@ class Net(nn.Module):
         MHSA2_t_before_hash = get_tensor_hash(self.MHSA2_t.state_dict()['layers.0.linear1.weight'].clone())
         print("加载前MHSA4_rgb权重:", MHSA4_rgb_before_hash)
         print("加载前MHSA4_t权重:", MHSA4_t_before_hash)
-        self.rgb_swin.load_state_dict({k.replace('module.rgb_swin.',''):v for k,v in torch.load(pre_model_rgb).items()}, strict=False)
-        self.MHSA4_rgb.load_state_dict({k.replace('module.MHSA4_rgb.',''):v for k,v in torch.load(pre_model_rgb).items()}, strict=False)
-        self.MHSA3_rgb.load_state_dict({k.replace('module.MHSA3_rgb.',''):v for k,v in torch.load(pre_model_rgb).items()}, strict=False)
-        self.MHSA2_rgb.load_state_dict({k.replace('module.MHSA2_rgb.',''):v for k,v in torch.load(pre_model_rgb).items()}, strict=False)
-        self.t_swin.load_state_dict({k.replace('module.t_swin.',''):v for k,v in torch.load(pre_model_t).items()}, strict=False)
-        self.MHSA4_t.load_state_dict({k.replace('module.MHSA4_t.',''):v for k,v in torch.load(pre_model_t).items()}, strict=False)
-        self.MHSA3_t.load_state_dict({k.replace('module.MHSA3_t.',''):v for k,v in torch.load(pre_model_t).items()}, strict=False)
-        self.MHSA2_t.load_state_dict({k.replace('module.MHSA2_t.',''):v for k,v in torch.load(pre_model_t).items()}, strict=False)
+        def _load_raw(ckpt_path):
+            raw = torch.load(ckpt_path, map_location='cpu', weights_only=False)
+            if isinstance(raw, dict) and 'model' in raw and isinstance(raw['model'], dict):
+                raw = raw['model']
+            return {
+                (k[len('module.'):] if k.startswith('module.') else k): v
+                for k, v in raw.items()
+            }
+
+        def _extract_sub(raw, prefix):
+            return {k[len(prefix):]: v for k, v in raw.items() if k.startswith(prefix)}
+
+        rgb_raw = _load_raw(pre_model_rgb)
+        t_raw = _load_raw(pre_model_t)
+        self.rgb_swin.load_state_dict(_extract_sub(rgb_raw, 'rgb_swin.'), strict=False)
+        self.MHSA4_rgb.load_state_dict(_extract_sub(rgb_raw, 'MHSA4_rgb.'), strict=False)
+        self.MHSA3_rgb.load_state_dict(_extract_sub(rgb_raw, 'MHSA3_rgb.'), strict=False)
+        self.MHSA2_rgb.load_state_dict(_extract_sub(rgb_raw, 'MHSA2_rgb.'), strict=False)
+        self.t_swin.load_state_dict(_extract_sub(t_raw, 't_swin.'), strict=False)
+        self.MHSA4_t.load_state_dict(_extract_sub(t_raw, 'MHSA4_t.'), strict=False)
+        self.MHSA3_t.load_state_dict(_extract_sub(t_raw, 'MHSA3_t.'), strict=False)
+        self.MHSA2_t.load_state_dict(_extract_sub(t_raw, 'MHSA2_t.'), strict=False)
         rgb_after_hash = get_tensor_hash(self.rgb_swin.state_dict()[layer_name])
         t_after_hash = get_tensor_hash(self.t_swin.state_dict()[layer_name])
         print("加载后RGB模型权重:", rgb_after_hash)
