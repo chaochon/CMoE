@@ -1,0 +1,3 @@
+{
+  "install": "set -e; PY=$(command -v python3); install_pkgs() { if command -v uv >/dev/null 2>&1; then uv pip install --python \"$PY\" \"$@\"; else \"$PY\" -m pip install --no-input \"$@\"; fi; }; if command -v nvidia-smi >/dev/null 2>&1; then install_pkgs torch torchvision; else install_pkgs --index-url https://download.pytorch.org/whl/cpu torch torchvision; fi; install_pkgs numpy pillow opencv-python-headless timm tensorboardX yacs scipy einops tqdm matplotlib scikit-image pyyaml pysodmetrics ptflops thop kornia"
+}
