@@ -1,6 +1,8 @@
 import argparse
 import csv
 import os
+import warnings
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import cv2
 import numpy as np
@@ -23,7 +25,8 @@ def index_images_by_stem(directory: str) -> dict:
     return mapping
 
 
-def evaluate_pair(pred_dir: str, gt_dir: str, desc: str = "") -> dict:
+def evaluate_pair(pred_dir: str, gt_dir: str, desc: str = "", show_progress: bool = True) -> dict:
+    warnings.filterwarnings("ignore", category=UserWarning, module="py_sod_metrics")
     gt_map = index_images_by_stem(gt_dir)
     pred_map = index_images_by_stem(pred_dir)
     common_stems = sorted(set(gt_map.keys()) & set(pred_map.keys()))
@@ -36,7 +39,8 @@ def evaluate_pair(pred_dir: str, gt_dir: str, desc: str = "") -> dict:
     wfm = WeightedFmeasure()
     mae = MAE()
 
-    for stem in tqdm(common_stems, desc=desc or os.path.basename(pred_dir), leave=False):
+    iterator = tqdm(common_stems, desc=desc or os.path.basename(pred_dir), leave=False) if show_progress else common_stems
+    for stem in iterator:
         gt = cv2.imread(gt_map[stem], cv2.IMREAD_GRAYSCALE)
         pred = cv2.imread(pred_map[stem], cv2.IMREAD_GRAYSCALE)
         if gt is None or pred is None:
@@ -71,6 +75,12 @@ def evaluate_pair(pred_dir: str, gt_dir: str, desc: str = "") -> dict:
         "wFm": float(wfm_res["wfm"]),
         "MAE": float(mae_res["mae"]),
     }
+
+
+def _eval_task(task: tuple) -> dict:
+    order_idx, con, ds, pred_dir, gt_dir = task
+    res = evaluate_pair(pred_dir, gt_dir, desc=f"{con}/{ds}", show_progress=False)
+    return {"_order": order_idx, "condition": con, "dataset": ds, **res}
 
 
 def resolve_gt_dir(gt_root: str, dataset: str, modality: str) -> str:
@@ -116,6 +126,7 @@ def parse_args():
     parser.add_argument("--modality", type=str, default="rgbt", choices=["rgbt", "rgbd"], help="Task modality")
     parser.add_argument("--datasets", type=str, default="", help="Comma-separated datasets (default: VT5000,VT1000,VT821 for rgbt)")
     parser.add_argument("--conditions", type=str, default="", help="Comma-separated conditions (default: auto-detected or all 3)")
+    parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1), help="Parallel worker processes for batch evaluation")
     parser.add_argument("--out_csv", type=str, default="", help="Optional CSV file path to save evaluation summary")
     return parser.parse_args()
 
@@ -125,7 +136,7 @@ def main():
     rows = []
 
     if args.pred_dir and args.gt_dir:
-        res = evaluate_pair(args.pred_dir, args.gt_dir, desc="eval")
+        res = evaluate_pair(args.pred_dir, args.gt_dir, desc="eval", show_progress=True)
         rows.append({"condition": "Single", "dataset": os.path.basename(os.path.normpath(args.pred_dir)), **res})
     else:
         if args.datasets.strip():
@@ -139,6 +150,8 @@ def main():
             aux_cond = "Modality-Only-T" if args.modality == "rgbt" else "Modality-Only-D"
             conditions = ["Modality-Complete", "Modality-Only-RGB", aux_cond]
 
+        tasks = []
+        idx = 0
         for con in conditions:
             for ds in datasets:
                 pred_dir = os.path.join(args.pred_root, con, ds)
@@ -146,7 +159,30 @@ def main():
                     print(f"[Skip] Prediction directory not found: {pred_dir}")
                     continue
                 gt_dir = resolve_gt_dir(args.gt_root, ds, args.modality)
-                res = evaluate_pair(pred_dir, gt_dir, desc=f"{con}/{ds}")
+                tasks.append((idx, con, ds, pred_dir, gt_dir))
+                idx += 1
+
+        workers = max(1, min(args.workers, len(tasks))) if tasks else 1
+        if workers > 1 and len(tasks) > 1:
+            print(f"Evaluating {len(tasks)} dataset/condition pairs using {workers} parallel workers...", flush=True)
+            completed = []
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                futs = {ex.submit(_eval_task, t): t for t in tasks}
+                for fut in as_completed(futs):
+                    row = fut.result()
+                    completed.append(row)
+                    print(
+                        f"[Done] {row['condition']}/{row['dataset']} (N={row['num_images']}): "
+                        f"Sm={row['Smeasure']:.4f} meanEm={row['meanEm']:.4f} wFm={row['wFm']:.4f} MAE={row['MAE']:.4f}",
+                        flush=True,
+                    )
+            completed.sort(key=lambda r: r["_order"])
+            for r in completed:
+                r.pop("_order", None)
+            rows.extend(completed)
+        else:
+            for _, con, ds, pred_dir, gt_dir in tasks:
+                res = evaluate_pair(pred_dir, gt_dir, desc=f"{con}/{ds}", show_progress=True)
                 rows.append({"condition": con, "dataset": ds, **res})
 
     if not rows:
